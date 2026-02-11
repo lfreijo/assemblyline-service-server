@@ -10,6 +10,7 @@ from assemblyline.remote.datatypes import get_client
 from assemblyline_core.badlist_client import BadlistClient
 from assemblyline_core.safelist_client import SafelistClient
 from assemblyline_core.tasking_client import TaskingClient
+from assemblyline_service_server.file_cache import FileCache
 
 
 config = forge.get_config()
@@ -61,5 +62,6 @@ LOCK = threading.Lock()
 TASKING_CLIENT = TaskingClient(datastore=STORAGE, filestore=FILESTORE, redis=redis, redis_persist=redis_persist)
 SAFELIST_CLIENT = SafelistClient(datastore=STORAGE)
 BADLIST_CLIENT = BadlistClient(datastore=STORAGE)
+FILE_CACHE = FileCache()
 # End global
 #################################################################
