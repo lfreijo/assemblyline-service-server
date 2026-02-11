@@ -8,7 +8,7 @@ from flask import request
 from assemblyline.filestore import FileStoreException
 from assemblyline_service_server.helper.response import make_api_response, stream_file_response
 from assemblyline_service_server.api.base import make_subapi_blueprint, api_login
-from assemblyline_service_server.config import FILESTORE, LOGGER, TASKING_CLIENT
+from assemblyline_service_server.config import FILE_CACHE, FILESTORE, LOGGER, TASKING_CLIENT
 
 SUB_API = 'file'
 file_api = make_subapi_blueprint(SUB_API, api_version=1)
@@ -36,6 +36,30 @@ def download_file(sha256, client_info):
     Result example:
     <THE FILE BINARY>
     """
+    # Try serving from local file cache
+    cached_path = FILE_CACHE.get(sha256)
+    if cached_path:
+        try:
+            f_size = os.path.getsize(cached_path)
+            return stream_file_response(open(cached_path, 'rb'), sha256, f_size)
+        except OSError:
+            # Race with cleanup thread; fall through to download
+            pass
+
+    # Cache miss or disabled — download from filestore
+    try:
+        cached_path = FILE_CACHE.put_from_download(sha256, FILESTORE)
+    except FileStoreException:
+        LOGGER.exception(f"[{client_info['client_id']}] {client_info['service_name']} couldn't find file "
+                         f"{sha256} requested by service ")
+        return make_api_response({}, "The file was not found in the system.", 404)
+
+    if cached_path:
+        # Serve from newly cached file
+        f_size = os.path.getsize(cached_path)
+        return stream_file_response(open(cached_path, 'rb'), sha256, f_size)
+
+    # Cache disabled — fall back to original tempfile behavior
     with tempfile.NamedTemporaryFile() as temp_file:
         try:
             FILESTORE.download(sha256, temp_file.name)

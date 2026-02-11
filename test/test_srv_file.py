@@ -1,5 +1,6 @@
 import hashlib
 from unittest.mock import patch, MagicMock
+import os
 
 import pytest
 
@@ -33,25 +34,65 @@ def file_datastore():
 
 
 def test_download_file(client, file_datastore):
-    # Put the file in place
+    from assemblyline_service_server.file_cache import FileCache
+
+    # Disable file cache for this test so we test direct filestore behavior
+    disabled_cache = FileCache.__new__(FileCache)
+    disabled_cache.enabled = False
+
+    with patch('assemblyline_service_server.api.v1.file.FILE_CACHE', disabled_cache):
+        # Put the file in place
+        fs = forge.get_filestore()
+        file_size = 12345
+        fs.put('test_file', b'x' * file_size)
+        try:
+            response = client.get('/api/v1/file/test_file/', headers=headers)
+            assert response.status_code == 200
+            assert response.data == (b'x' * file_size)
+        finally:
+            fs.delete('test_file')
+
+        # Try getting it again where the datastore thinks its there but its missing from the filestore
+        response = client.get('/api/v1/file/test_file/', headers=headers)
+        assert response.status_code == 404
+
+        # Have the datastore say it doesn't exist
+        file_datastore.file.get.return_value = None
+        response = client.get('/api/v1/file/test_file/', headers=headers)
+        assert response.status_code == 404
+
+
+def test_download_file_cache_hit(client, file_datastore, tmp_path):
+    """Second download of the same file should serve from cache, not re-download from filestore."""
     fs = forge.get_filestore()
     file_size = 12345
-    fs.put('test_file', b'x' * file_size)
+    fs.put('test_cache_file', b'y' * file_size)
+
     try:
-        response = client.get('/api/v1/file/test_file/', headers=headers)
-        assert response.status_code == 200
-        assert response.data == (b'x' * file_size)
+        # Enable the file cache with a tmp directory
+        with patch.dict('os.environ', {
+            'FILE_CACHE_ENABLED': 'true',
+            'FILE_CACHE_DIR': str(tmp_path / 'file_cache'),
+            'FILE_CACHE_TTL': '3600',
+            'FILE_CACHE_CLEANUP_INTERVAL': '9999',
+        }):
+            from assemblyline_service_server.file_cache import FileCache
+            test_cache = FileCache()
+            with patch('assemblyline_service_server.api.v1.file.FILE_CACHE', test_cache):
+                # First download — cache miss, downloads from filestore
+                response1 = client.get('/api/v1/file/test_cache_file/', headers=headers)
+                assert response1.status_code == 200
+                assert response1.data == (b'y' * file_size)
+
+                # Now mock filestore.download to track calls after caching
+                with patch.object(fs, 'download', wraps=fs.download) as mock_download:
+                    response2 = client.get('/api/v1/file/test_cache_file/', headers=headers)
+                    assert response2.status_code == 200
+                    assert response2.data == (b'y' * file_size)
+                    # Should NOT have called filestore download — served from cache
+                    mock_download.assert_not_called()
     finally:
-        fs.delete('test_file')
-
-    # Try getting it again where the datastore thinks its there but its missing from the filestore
-    response = client.get('/api/v1/file/test_file/', headers=headers)
-    assert response.status_code == 404
-
-    # Have the datastore say it doesn't exist
-    file_datastore.file.get.return_value = None
-    response = client.get('/api/v1/file/test_file/', headers=headers)
-    assert response.status_code == 404
+        fs.delete('test_cache_file')
 
 
 def test_upload_new_file(client, file_datastore):
